@@ -1,3 +1,14 @@
+<p align="center">
+  <img src="docs/readme/banner.png" alt="Koúrier secure dataset tooling homepage" width="100%">
+</p>
+
+<p align="center">
+  <img alt="Laravel 13" src="https://img.shields.io/badge/Laravel-13-ff2d20?logo=laravel&logoColor=white">
+  <img alt="Livewire 4" src="https://img.shields.io/badge/Livewire-4-fb70a9?logo=livewire&logoColor=white">
+  <img alt="Private storage" src="https://img.shields.io/badge/storage-private-356b5a">
+  <img alt="License AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-blue">
+</p>
+
 # Koúrier
 
 **Koúrier** is a secure dataset tooling MVP built with Laravel. It gives an

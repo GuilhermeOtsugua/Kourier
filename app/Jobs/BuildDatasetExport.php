@@ -6,6 +6,7 @@ use App\Models\DatasetExport;
 use App\Models\ExportItem;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -28,13 +29,27 @@ class BuildDatasetExport implements ShouldQueue
 
     public function handle(): void
     {
+        $started = hrtime(true);
         $export = $this->export->fresh(['items.artifact']);
         if (! $export || ! in_array($export->status, ['queued', 'processing'], true)) {
             return;
         }
 
-        if ($export->items->count() > config('kourier.export.max_items')
-            || $export->items->sum(fn (ExportItem $item) => $item->artifact->size_bytes) > config('kourier.export.max_bytes')) {
+        $bytes = $export->items->sum(fn (ExportItem $item) => $item->artifact->size_bytes);
+        $context = ['export_id' => $export->id, 'project_id' => $export->project_id, 'attempt' => $this->attempts(),
+            'artifact_count' => $export->items->count(), 'source_bytes' => $bytes];
+        try {
+            $published = $this->publish($export, $bytes);
+        } catch (Throwable $exception) {
+            Log::warning('export.attempt_failed', $context + ['error_type' => $exception::class, 'duration_ms' => (hrtime(true) - $started) / 1e6]);
+            throw $exception;
+        }
+        Log::info($published ? 'export.completed' : 'export.superseded', $context + ['duration_ms' => (hrtime(true) - $started) / 1e6]);
+    }
+
+    private function publish(DatasetExport $export, int $bytes): bool
+    {
+        if ($export->items->count() > config('kourier.export.max_items') || $bytes > config('kourier.export.max_bytes')) {
             throw new RuntimeException('Export exceeds the configured limits.');
         }
 
@@ -85,6 +100,8 @@ class BuildDatasetExport implements ShouldQueue
             if (! $published) {
                 $disk->deleteDirectory($directory);
             }
+
+            return (bool) $published;
         } finally {
             foreach ([...$sources, $tempZip] as $file) {
                 if (is_file($file)) {
@@ -146,10 +163,13 @@ class BuildDatasetExport implements ShouldQueue
 
     public function failed(?Throwable $exception): void
     {
-        DatasetExport::whereKey($this->export->id)->whereIn('status', ['queued', 'processing'])->update([
+        $failed = DatasetExport::whereKey($this->export->id)->whereIn('status', ['queued', 'processing'])->update([
             'status' => 'failed', 'failure_reason' => 'Could not build the package. Check the source files and retry.',
             'path' => null, 'manifest_path' => null, 'completed_at' => null,
         ]);
+        if ($failed) {
+            Log::error('export.failed', ['export_id' => $this->export->id, 'project_id' => $this->export->project_id, 'error_type' => $exception ? $exception::class : null]);
+        }
     }
 
     private function buildManifest(DatasetExport $export): string

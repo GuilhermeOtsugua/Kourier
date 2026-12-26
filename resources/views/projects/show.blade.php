@@ -90,7 +90,7 @@
                     <div>
                         <div class="font-medium text-zinc-900 dark:text-white">{{ $export->name }}</div>
                         <div class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-                            {{ $export->status }} · {{ $export->items->count() }} artifacts
+                            {{ $export->status }} · {{ $export->items_count }} artifacts
                         </div>
                     </div>
                     @if ($export->status === 'completed')

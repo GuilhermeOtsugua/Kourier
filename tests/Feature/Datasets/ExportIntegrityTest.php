@@ -4,6 +4,7 @@ use App\Jobs\BuildDatasetExport;
 use App\Models\Artifact;
 use App\Models\DatasetExport;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 
 uses(RefreshDatabase::class);
@@ -52,9 +53,13 @@ it('rejects a silent write failure then recovers and ignores redelivery', functi
 })->with(['manifest.csv', '.zip']);
 
 it('rejects altered bytes and marks terminal failure without exposing storage details', function () {
+    Log::spy();
     $this->source->put($this->artifact->path, 'oops');
     expect(fn () => $this->job->handle())->toThrow(RuntimeException::class, 'checksum');
     $this->job->failed(new RuntimeException('private storage details'));
+    Log::shouldHaveReceived('warning')->with('export.attempt_failed', Mockery::on(fn ($context) => $context['export_id'] === $this->export->id && $context['source_bytes'] === 4 && $context['attempt'] === 1
+        && $context['duration_ms'] >= 0 && $context['artifact_count'] === 1))->once();
+    Log::shouldHaveReceived('error')->with('export.failed', Mockery::type('array'))->once();
     expect($this->export->refresh()->status)->toBe('failed')
         ->and($this->export->failure_reason)->not->toContain('private storage details')
         ->and($this->export->completed_at)->toBeNull()

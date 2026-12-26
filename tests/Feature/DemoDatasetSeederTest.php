@@ -13,9 +13,16 @@ use Illuminate\Support\Facades\Storage;
 
 uses(RefreshDatabase::class);
 
+it('refuses direct demo seeding when disabled', function () {
+    config(['kourier.demo' => false]);
+    expect(fn () => (new DemoDatasetSeeder)->run())->toThrow(LogicException::class);
+    expect(User::count())->toBe(0);
+});
+
 it('seeds a verified demo workspace with downloadable dataset files', function () {
     Storage::fake('local');
 
+    config(['kourier.demo' => true]);
     $this->seed(DemoDatasetSeeder::class);
 
     $user = User::query()->where('email', 'otsugua@example.com')->first();
@@ -29,7 +36,7 @@ it('seeds a verified demo workspace with downloadable dataset files', function (
         ->and($user->currentTeam)->not->toBeNull()
         ->and($project)->not->toBeNull()
         ->and($project->team_id)->toBe($user->current_team_id)
-        ->and(Artifact::query()->whereBelongsTo($project)->count())->toBe(3)
+        ->and(Artifact::query()->whereBelongsTo($project)->count())->toBe(4)
         ->and(ArtifactLabel::query()->count())->toBeGreaterThanOrEqual(3)
         ->and($export)->not->toBeNull()
         ->and($export->status)->toBe('completed')
@@ -42,4 +49,6 @@ it('seeds a verified demo workspace with downloadable dataset files', function (
 
     Storage::disk('local')->assertExists($export->path);
     Storage::disk('local')->assertExists($export->manifest_path);
+    $this->actingAs($user)->get(route('projects.show', [$user->currentTeam, $project]))
+        ->assertOk()->assertSee('Practice retry')->assertSee('Retry export')->assertSee('Download ZIP')->assertSee('Pending');
 });

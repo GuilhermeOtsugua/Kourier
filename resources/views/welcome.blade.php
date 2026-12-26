@@ -74,7 +74,7 @@
                             </a>
                         @else
                             <a href="{{ route('login') }}" class="inline-flex items-center justify-center rounded-full bg-emerald-300 px-6 py-3 text-sm font-semibold text-[#07110f] transition hover:bg-emerald-200">
-                                Log in with demo
+                                {{ config('kourier.demo') ? 'Log in with demo' : 'Log in' }}
                             </a>
                             <a href="{{ route('register') }}" class="inline-flex items-center justify-center rounded-full border border-white/20 px-6 py-3 text-sm font-semibold text-white transition hover:border-white/50">
                                 Register
@@ -82,6 +82,7 @@
                         @endauth
                     </div>
 
+                    @if (config('kourier.demo'))
                     <div class="mt-10 grid max-w-xl gap-3 border-l border-white/15 pl-5 text-sm text-white/68 sm:grid-cols-2 sm:border-l-0 sm:pl-0">
                         <div>
                             <div class="text-white">Demo email</div>
@@ -92,6 +93,7 @@
                             <code class="mt-1 block text-emerald-200">pass</code>
                         </div>
                     </div>
+                    @endif
                 </div>
 
                 <div class="relative kourier-rise-delay">

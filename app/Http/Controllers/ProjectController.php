@@ -18,8 +18,8 @@ class ProjectController extends Controller
     {
         $projects = Project::query()
             ->whereBelongsTo($current_team)
-            ->latest()
-            ->get();
+            ->latest('id')
+            ->paginate(12);
 
         return view('projects.index', [
             'team' => $current_team,
@@ -59,10 +59,7 @@ class ProjectController extends Controller
 
         return view('projects.show', [
             'team' => $current_team,
-            'project' => $project->load([
-                'artifacts' => fn ($query) => $query->with('labels')->latest(),
-                'exports' => fn ($query) => $query->with('items')->latest(),
-            ]),
+            'project' => $project,
         ]);
     }
 }

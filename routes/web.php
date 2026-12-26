@@ -21,6 +21,7 @@ Route::prefix('{current_team}')
         Route::post('projects/{project}/artifacts', [ArtifactController::class, 'store'])->name('artifacts.store');
         Route::get('projects/{project}/exports/{export}/download', [DatasetExportDownloadController::class, 'redirect'])->name('exports.download');
         Route::get('exports/{export}/signed-download', [DatasetExportDownloadController::class, 'download'])->middleware('signed')->name('exports.download.signed');
+        Route::post('projects/{project}/exports/{export}/retry', [DatasetExportController::class, 'retry'])->name('exports.retry');
         Route::post('projects/{project}/exports', [DatasetExportController::class, 'store'])->name('exports.store');
         Route::resource('projects', ProjectController::class)->only(['index', 'create', 'store', 'show']);
     });

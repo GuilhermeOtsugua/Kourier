@@ -8,6 +8,7 @@ use App\Models\AuditEvent;
 use App\Models\Project;
 use App\Models\Team;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Support\Facades\DB;
 
 class ArtifactLabelController extends Controller
 {
@@ -20,24 +21,27 @@ class ArtifactLabelController extends Controller
 
         $validated = $request->validated();
 
-        $label = $artifact->labels()->create([
-            'created_by_id' => $request->user()->id,
-            'key' => $validated['key'],
-            'value' => $validated['value'],
-            'notes' => $validated['notes'] ?? null,
-        ]);
+        DB::transaction(function () use ($artifact, $request, $project, $validated): void {
+            $label = $artifact->labels()->create([
+                'created_by_id' => $request->user()->id,
+                'key' => $validated['key'],
+                'value' => $validated['value'],
+                'notes' => $validated['notes'] ?? null,
+            ]);
 
-        $artifact->update([
-            'review_status' => $validated['review_status'],
-            'reviewed_at' => $validated['review_status'] === 'pending' ? null : now(),
-        ]);
+            $artifact->update([
+                'review_status' => $validated['review_status'],
+                'reviewed_at' => $validated['review_status'] === 'pending' ? null : now(),
+            ]);
 
-        AuditEvent::recordForRequest($request, 'artifact.labeled', $project, $artifact, [
-            'label_id' => $label->id,
-            'key' => $label->key,
-            'value' => $label->value,
-            'review_status' => $validated['review_status'],
-        ]);
+            AuditEvent::recordForRequest($request, 'artifact.labeled', $project, $artifact, [
+                'label_id' => $label->id,
+                'key' => $label->key,
+                'value' => $label->value,
+                'review_status' => $validated['review_status'],
+            ]);
+
+        });
 
         return redirect()->route('projects.show', [$current_team, $project]);
     }

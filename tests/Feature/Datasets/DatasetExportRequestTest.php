@@ -10,6 +10,24 @@ use Illuminate\Support\Facades\Queue;
 
 uses(RefreshDatabase::class);
 
+it('refuses oversized or out-of-project selections before dispatch', function (string $case) {
+    Queue::fake();
+    $user = User::factory()->create();
+    $project = Project::factory()->for($user->currentTeam)->create();
+    $files = Artifact::factory()->count(2)->for($project)->create(['size_bytes' => 4]);
+    $ids = $files->modelKeys();
+    match ($case) {
+        'count' => config(['kourier.export.max_items' => 1]),
+        'bytes' => config(['kourier.export.max_bytes' => 7]),
+        'scope' => $ids[] = Artifact::factory()->create()->id,
+    };
+    $this->actingAs($user)->post(route('exports.store', [$user->currentTeam, $project]), [
+        'name' => 'Package', 'artifact_ids' => $ids,
+    ])->assertSessionHasErrors('artifact_ids');
+    expect($project->exports()->count())->toBe(0);
+    Queue::assertNothingPushed();
+})->with(['count', 'bytes', 'scope']);
+
 it('lets an authorized project member request an export for selected artifacts', function () {
     Queue::fake();
 

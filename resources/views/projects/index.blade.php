@@ -21,5 +21,6 @@
                 <div class="p-6 text-sm text-zinc-600 dark:text-zinc-400">No dataset projects yet.</div>
             @endforelse
         </div>
+        {{ $projects->links() }}
     </div>
 </x-layouts::app>

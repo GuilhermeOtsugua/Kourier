@@ -27,6 +27,9 @@ class DemoDatasetSeeder extends Seeder
      */
     public function run(): void
     {
+        if (! app()->environment(['local', 'testing']) || ! config('kourier.demo')) {
+            throw new \LogicException('Enable KOURIER_DEMO in a local or testing environment first.');
+        }
         config(['kourier.storage.disk' => 'local']);
 
         $user = User::query()->updateOrCreate(
@@ -86,6 +89,16 @@ class DemoDatasetSeeder extends Seeder
         (new BuildDatasetExport($export))->handle();
 
         $this->seedAuditEvents($project, $user, $artifacts, $export->fresh());
+
+        $pending = $this->seedArtifact($project, $user, [
+            'filename' => 'session-004.csv', 'mime_type' => 'text/csv',
+            'contents' => "time,speed\n0,3.1\n1,3.4\n", 'labels' => [],
+        ]);
+        $pending->update(['review_status' => 'pending', 'reviewed_at' => null]);
+        $failed = $project->exports()->firstOrCreate(['name' => 'Practice retry'], [
+            'requested_by_id' => $user->id, 'status' => 'failed', 'failure_reason' => 'Simulated storage outage.',
+        ]);
+        $failed->items()->firstOrCreate(['artifact_id' => $pending->id], ['original_filename' => $pending->original_filename]);
     }
 
     /**
@@ -130,7 +143,9 @@ class DemoDatasetSeeder extends Seeder
         $path = 'datasets/artifacts/demo/'.$fixture['filename'];
         $contents = (string) $fixture['contents'];
 
-        Storage::disk('local')->put($path, $contents);
+        if (! Storage::disk('local')->put($path, $contents)) {
+            throw new \RuntimeException('Unable to store demo artifact.');
+        }
 
         $artifact = $project->artifacts()->updateOrCreate(
             ['path' => $path],

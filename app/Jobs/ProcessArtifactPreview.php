@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\Artifact;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Throwable;
@@ -47,6 +48,20 @@ class ProcessArtifactPreview implements ShouldQueue
             return;
         }
 
+        $started = hrtime(true);
+        $context = ['artifact_id' => $artifact->id, 'project_id' => $artifact->project_id,
+            'source_bytes' => $artifact->size_bytes, 'attempt' => $this->attempts()];
+        try {
+            $this->preview($artifact);
+        } catch (Throwable $exception) {
+            Log::warning('preview.attempt_failed', $context + ['error_type' => $exception::class, 'duration_ms' => (hrtime(true) - $started) / 1e6]);
+            throw $exception;
+        }
+        Log::info('preview.'.$artifact->processing_status, $context + ['duration_ms' => (hrtime(true) - $started) / 1e6]);
+    }
+
+    private function preview(Artifact $artifact): void
+    {
         $disk = Storage::disk($artifact->disk);
 
         if (! $disk->exists($artifact->path)) {
@@ -72,6 +87,9 @@ class ProcessArtifactPreview implements ShouldQueue
 
         if ($this->canCountLines($artifact)) {
             $contents = $disk->get($artifact->path);
+            if ($contents === null) {
+                throw new \RuntimeException('Unable to read artifact for preview.');
+            }
             $metadata['line_count'] = $contents === '' ? 0 : substr_count(rtrim($contents, "\r\n"), "\n") + 1;
         }
 
@@ -86,9 +104,10 @@ class ProcessArtifactPreview implements ShouldQueue
      */
     public function failed(?Throwable $exception): void
     {
+        Log::error('preview.failed', ['artifact_id' => $this->artifact->id, 'project_id' => $this->artifact->project_id, 'error_type' => $exception ? $exception::class : null]);
         $this->artifact->update([
             'processing_status' => 'failed',
-            'preview_metadata' => ['error' => $exception?->getMessage()],
+            'preview_metadata' => ['error' => 'Unable to generate a preview.'],
         ]);
     }
 

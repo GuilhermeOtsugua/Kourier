@@ -33,6 +33,11 @@ class BuildDatasetExport implements ShouldQueue
             return;
         }
 
+        if ($export->items->count() > config('kourier.export.max_items')
+            || $export->items->sum(fn (ExportItem $item) => $item->artifact->size_bytes) > config('kourier.export.max_bytes')) {
+            throw new RuntimeException('Export exceeds the configured limits.');
+        }
+
         $diskName = config('kourier.storage.disk');
         DatasetExport::whereKey($export->id)->where('status', 'queued')->update([
             'status' => 'processing', 'completed_at' => null, 'failure_reason' => null,
@@ -50,21 +55,27 @@ class BuildDatasetExport implements ShouldQueue
             throw new RuntimeException('Unable to allocate temporary archive.');
         }
 
+        $sources = [];
         try {
-            $this->buildArchive($export, $manifest, $tempZip);
-            $contents = file_get_contents($tempZip);
-            if ($contents === false || $contents === '') {
+            $this->buildArchive($export, $manifest, $tempZip, $sources);
+            $size = filesize($tempZip);
+            $contents = fopen($tempZip, 'rb');
+            if ($contents === false) {
                 throw new RuntimeException('Unable to read archive.');
             }
 
             try {
-                if (! $disk->put($manifestPath, $manifest) || ! $disk->put($zipPath, $contents)
-                    || $disk->size($manifestPath) !== strlen($manifest) || $disk->size($zipPath) !== strlen($contents)) {
+                if (! $size || ! $disk->put($manifestPath, $manifest) || ! $disk->put($zipPath, $contents)
+                    || $disk->size($manifestPath) !== strlen($manifest) || $disk->size($zipPath) !== $size) {
                     throw new RuntimeException('Unable to publish export files.');
                 }
             } catch (Throwable $exception) {
                 $disk->deleteDirectory($directory);
                 throw $exception;
+            } finally {
+                if (is_resource($contents)) {
+                    fclose($contents);
+                }
             }
 
             $published = DatasetExport::whereKey($export->id)->where('status', 'processing')->update([
@@ -75,11 +86,16 @@ class BuildDatasetExport implements ShouldQueue
                 $disk->deleteDirectory($directory);
             }
         } finally {
-            unlink($tempZip);
+            foreach ([...$sources, $tempZip] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
         }
     }
 
-    private function buildArchive(DatasetExport $export, string $manifest, string $path): void
+    /** @param list<string> $sources */
+    private function buildArchive(DatasetExport $export, string $manifest, string $path, array &$sources): void
     {
         $zip = new ZipArchive;
         if ($zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
@@ -91,14 +107,35 @@ class BuildDatasetExport implements ShouldQueue
         }
         foreach ($export->items as $item) {
             $artifact = $item->artifact;
-            $contents = Storage::disk($artifact->disk)->get($artifact->path);
-            if ($contents === null || strlen($contents) !== $artifact->size_bytes) {
-                throw new RuntimeException('Missing or incomplete artifact.');
+            // libzip reads the files at close, so retain verified snapshots until then.
+            $snapshot = tempnam(sys_get_temp_dir(), 'kourier-source-');
+            if ($snapshot === false) {
+                throw new RuntimeException('Unable to allocate artifact snapshot.');
             }
-            if ($artifact->checksum !== null && hash('sha256', $contents) !== $artifact->checksum) {
+            $sources[] = $snapshot;
+            $input = Storage::disk($artifact->disk)->readStream($artifact->path);
+            if (! is_resource($input)) {
+                throw new RuntimeException('Unable to read artifact.');
+            }
+            try {
+                $output = fopen($snapshot, 'wb');
+                if ($output === false) {
+                    throw new RuntimeException('Unable to open artifact snapshot.');
+                }
+                try {
+                    if (stream_copy_to_stream($input, $output, $artifact->size_bytes + 1) !== $artifact->size_bytes || ! fflush($output)) {
+                        throw new RuntimeException('Artifact size mismatch.');
+                    }
+                } finally {
+                    fclose($output);
+                }
+            } finally {
+                fclose($input);
+            }
+            if ($artifact->checksum !== null && hash_file('sha256', $snapshot) !== $artifact->checksum) {
                 throw new RuntimeException('Artifact checksum mismatch.');
             }
-            if (! $zip->addFromString($this->entryName($item), $contents)) {
+            if (! $zip->addFile($snapshot, $this->entryName($item))) {
                 throw new RuntimeException('Unable to add artifact.');
             }
         }

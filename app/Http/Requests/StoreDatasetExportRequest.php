@@ -5,7 +5,6 @@ namespace App\Http\Requests;
 use App\Models\Project;
 use App\Models\Team;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rule;
 
 class StoreDatasetExportRequest extends FormRequest
 {
@@ -30,16 +29,10 @@ class StoreDatasetExportRequest extends FormRequest
      */
     public function rules(): array
     {
-        $project = $this->route('project');
-        $projectId = $project instanceof Project ? $project->id : null;
-
         return [
             'name' => ['required', 'string', 'max:255'],
-            'artifact_ids' => ['required', 'array', 'min:1'],
-            'artifact_ids.*' => [
-                'integer',
-                Rule::exists('artifacts', 'id')->where('project_id', $projectId),
-            ],
+            'artifact_ids' => ['required', 'array', 'min:1', 'max:'.config('kourier.export.max_items')],
+            'artifact_ids.*' => ['integer', 'distinct'],
         ];
     }
 }

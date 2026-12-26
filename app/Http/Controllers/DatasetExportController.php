@@ -10,6 +10,7 @@ use App\Models\Project;
 use App\Models\Team;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class DatasetExportController extends Controller
 {
@@ -27,29 +28,32 @@ class DatasetExportController extends Controller
             ->values();
 
         $export = DB::transaction(function () use ($project, $request, $validated, $artifactIds) {
+            $artifacts = $project->artifacts()->whereIn('id', $artifactIds)->orderBy('id')->get();
+            if ($artifacts->count() !== $artifactIds->count()) {
+                throw ValidationException::withMessages(['artifact_ids' => 'Select files from this project.']);
+            }
+            if ($artifacts->sum('size_bytes') > config('kourier.export.max_bytes')) {
+                throw ValidationException::withMessages(['artifact_ids' => 'This package exceeds the export size limit. Select fewer files.']);
+            }
+
             $export = $project->exports()->create([
                 'requested_by_id' => $request->user()->id,
                 'name' => $validated['name'],
                 'status' => 'queued',
             ]);
 
-            Artifact::query()
-                ->whereBelongsTo($project)
-                ->whereIn('id', $artifactIds)
-                ->orderBy('id')
-                ->get()
-                ->each(fn (Artifact $artifact) => $export->items()->create([
-                    'artifact_id' => $artifact->id,
-                    'original_filename' => $artifact->original_filename,
-                ]));
+            $artifacts->each(fn (Artifact $artifact) => $export->items()->create([
+                'artifact_id' => $artifact->id,
+                'original_filename' => $artifact->original_filename,
+            ]));
+
+            AuditEvent::recordForRequest($request, 'export.requested', $project, $export, [
+                'name' => $export->name,
+                'artifact_count' => $artifacts->count(),
+            ]);
 
             return $export;
         });
-
-        AuditEvent::recordForRequest($request, 'export.requested', $project, $export, [
-            'name' => $export->name,
-            'artifact_count' => $export->items()->count(),
-        ]);
 
         BuildDatasetExport::dispatch($export);
 

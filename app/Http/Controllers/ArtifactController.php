@@ -9,6 +9,7 @@ use App\Models\Project;
 use App\Models\Team;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class ArtifactController extends Controller
 {
@@ -23,7 +24,10 @@ class ArtifactController extends Controller
         $disk = config('kourier.storage.disk');
         $directory = trim(config('kourier.storage.artifact_path'), '/').'/'.$project->id;
         $filename = Str::uuid()->toString().'.'.$file->getClientOriginalExtension();
-        $path = $file->storeAs($directory, $filename, $disk);
+        $checksum = hash_file('sha256', $file->getRealPath());
+        if ($checksum === false || ($path = $file->storeAs($directory, $filename, $disk)) === false) {
+            throw ValidationException::withMessages(['artifact' => 'Unable to save this file. Please try again.']);
+        }
 
         $artifact = $project->artifacts()->create([
             'uploaded_by_id' => $request->user()->id,
@@ -32,7 +36,7 @@ class ArtifactController extends Controller
             'original_filename' => $file->getClientOriginalName(),
             'mime_type' => $file->getMimeType(),
             'size_bytes' => $file->getSize(),
-            'checksum' => hash_file('sha256', $file->getRealPath()),
+            'checksum' => $checksum,
             'processing_status' => 'queued',
         ]);
 

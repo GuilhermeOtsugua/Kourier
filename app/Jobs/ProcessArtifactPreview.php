@@ -72,6 +72,9 @@ class ProcessArtifactPreview implements ShouldQueue
 
         if ($this->canCountLines($artifact)) {
             $contents = $disk->get($artifact->path);
+            if ($contents === null) {
+                throw new \RuntimeException('Unable to read artifact for preview.');
+            }
             $metadata['line_count'] = $contents === '' ? 0 : substr_count(rtrim($contents, "\r\n"), "\n") + 1;
         }
 
@@ -88,7 +91,7 @@ class ProcessArtifactPreview implements ShouldQueue
     {
         $this->artifact->update([
             'processing_status' => 'failed',
-            'preview_metadata' => ['error' => $exception?->getMessage()],
+            'preview_metadata' => ['error' => 'Unable to generate a preview.'],
         ]);
     }
 

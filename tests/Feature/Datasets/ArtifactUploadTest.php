@@ -11,6 +11,20 @@ use Illuminate\Support\Facades\Storage;
 
 uses(RefreshDatabase::class);
 
+it('does not record or dispatch an upload rejected by storage', function () {
+    Queue::fake();
+    $user = User::factory()->create();
+    $project = Project::factory()->for($user->currentTeam)->create();
+    $disk = Mockery::mock(Storage::fake('local'));
+    $disk->shouldReceive('putFileAs')->once()->andReturnFalse();
+    Storage::set('local', $disk);
+    $this->actingAs($user)->post(route('artifacts.store', [$user->currentTeam, $project]), [
+        'artifact' => UploadedFile::fake()->createWithContent('sample.csv', 'test'),
+    ])->assertSessionHasErrors('artifact');
+    expect($project->artifacts()->count())->toBe(0);
+    Queue::assertNothingPushed();
+});
+
 it('stores uploaded artifacts privately for an authorized project member', function () {
     Storage::fake('local');
     Queue::fake();

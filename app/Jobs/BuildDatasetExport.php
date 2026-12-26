@@ -7,6 +7,7 @@ use App\Models\ExportItem;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
 use ZipArchive;
@@ -15,162 +16,143 @@ class BuildDatasetExport implements ShouldQueue
 {
     use Queueable;
 
-    /**
-     * The number of times the job may be attempted.
-     */
     public int $tries = 3;
 
-    /**
-     * Calculate retry delays in seconds.
-     *
-     * @return list<int>
-     */
+    /** @return list<int> */
     public function backoff(): array
     {
-        return [1, 5, 10];
+        return [1, 5];
     }
 
-    /**
-     * Create a new job instance.
-     */
-    public function __construct(public DatasetExport $export)
-    {
-        //
-    }
+    public function __construct(public DatasetExport $export) {}
 
-    /**
-     * Execute the job.
-     */
     public function handle(): void
     {
         $export = $this->export->fresh(['items.artifact']);
-
-        if (! $export) {
+        if (! $export || ! in_array($export->status, ['queued', 'processing'], true)) {
             return;
         }
 
         $diskName = config('kourier.storage.disk');
-        $directory = trim(config('kourier.storage.export_path'), '/').'/'.$export->id;
+        DatasetExport::whereKey($export->id)->where('status', 'queued')->update([
+            'status' => 'processing', 'completed_at' => null, 'failure_reason' => null,
+            'path' => null, 'manifest_path' => null,
+        ]);
+
+        // Each attempt owns its files. A late delivery cannot overwrite or delete a winner.
+        $directory = trim(config('kourier.storage.export_path'), '/').'/'.$export->id.'/'.Str::uuid();
         $zipPath = $directory.'/dataset-export-'.$export->id.'.zip';
         $manifestPath = $directory.'/manifest.csv';
-
-        $export->update([
-            'status' => 'processing',
-            'disk' => $diskName,
-            'path' => null,
-            'manifest_path' => null,
-            'failure_reason' => null,
-        ]);
-
+        $disk = Storage::disk($diskName);
         $manifest = $this->buildManifest($export);
         $tempZip = tempnam(sys_get_temp_dir(), 'kourier-export-');
-
         if ($tempZip === false) {
-            throw new RuntimeException('Unable to allocate a temporary export file.');
+            throw new RuntimeException('Unable to allocate temporary archive.');
         }
 
-        $zip = new ZipArchive;
-
-        if ($zip->open($tempZip, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-            throw new RuntimeException('Unable to create dataset export archive.');
-        }
-
-        $zip->addFromString('manifest.csv', $manifest);
-
-        $export->items->each(function (ExportItem $item) use ($zip): void {
-            $artifact = $item->artifact;
-            $sourceDisk = Storage::disk($artifact->disk);
-
-            if (! $sourceDisk->exists($artifact->path)) {
-                throw new RuntimeException('Export artifact file is missing: '.$artifact->original_filename);
+        try {
+            $this->buildArchive($export, $manifest, $tempZip);
+            $contents = file_get_contents($tempZip);
+            if ($contents === false || $contents === '') {
+                throw new RuntimeException('Unable to read archive.');
             }
 
-            $zip->addFromString(
-                'artifacts/'.$artifact->id.'-'.$this->archiveSafeFilename($artifact->original_filename),
-                $sourceDisk->get($artifact->path),
-            );
-        });
+            try {
+                if (! $disk->put($manifestPath, $manifest) || ! $disk->put($zipPath, $contents)
+                    || $disk->size($manifestPath) !== strlen($manifest) || $disk->size($zipPath) !== strlen($contents)) {
+                    throw new RuntimeException('Unable to publish export files.');
+                }
+            } catch (Throwable $exception) {
+                $disk->deleteDirectory($directory);
+                throw $exception;
+            }
 
-        $zip->close();
-
-        $zipContents = file_get_contents($tempZip);
-
-        if ($zipContents === false) {
-            throw new RuntimeException('Unable to read the completed dataset export archive.');
+            $published = DatasetExport::whereKey($export->id)->where('status', 'processing')->update([
+                'status' => 'completed', 'disk' => $diskName, 'path' => $zipPath,
+                'manifest_path' => $manifestPath, 'completed_at' => now(),
+            ]);
+            if (! $published) {
+                $disk->deleteDirectory($directory);
+            }
+        } finally {
+            unlink($tempZip);
         }
-
-        $targetDisk = Storage::disk($diskName);
-        $targetDisk->put($manifestPath, $manifest);
-        $targetDisk->put($zipPath, $zipContents);
-
-        @unlink($tempZip);
-
-        $export->update([
-            'status' => 'completed',
-            'path' => $zipPath,
-            'manifest_path' => $manifestPath,
-            'completed_at' => now(),
-        ]);
     }
 
-    /**
-     * Handle a job failure.
-     */
+    private function buildArchive(DatasetExport $export, string $manifest, string $path): void
+    {
+        $zip = new ZipArchive;
+        if ($zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+            throw new RuntimeException('Unable to create archive.');
+        }
+
+        if (! $zip->addFromString('manifest.csv', $manifest)) {
+            throw new RuntimeException('Unable to add manifest.');
+        }
+        foreach ($export->items as $item) {
+            $artifact = $item->artifact;
+            $contents = Storage::disk($artifact->disk)->get($artifact->path);
+            if ($contents === null || strlen($contents) !== $artifact->size_bytes) {
+                throw new RuntimeException('Missing or incomplete artifact.');
+            }
+            if ($artifact->checksum !== null && hash('sha256', $contents) !== $artifact->checksum) {
+                throw new RuntimeException('Artifact checksum mismatch.');
+            }
+            if (! $zip->addFromString($this->entryName($item), $contents)) {
+                throw new RuntimeException('Unable to add artifact.');
+            }
+        }
+        if (! $zip->close()) {
+            throw new RuntimeException('Unable to finalize archive.');
+        }
+    }
+
     public function failed(?Throwable $exception): void
     {
-        $this->export->update([
-            'status' => 'failed',
-            'failure_reason' => $exception?->getMessage(),
+        DatasetExport::whereKey($this->export->id)->whereIn('status', ['queued', 'processing'])->update([
+            'status' => 'failed', 'failure_reason' => 'Could not build the package. Check the source files and retry.',
+            'path' => null, 'manifest_path' => null, 'completed_at' => null,
         ]);
     }
 
-    /**
-     * Build the CSV manifest for the export.
-     */
     private function buildManifest(DatasetExport $export): string
     {
-        $handle = fopen('php://temp', 'r+');
-
-        if ($handle === false) {
-            throw new RuntimeException('Unable to allocate manifest memory.');
+        if ($export->items->isEmpty()) {
+            throw new RuntimeException('Cannot export an empty selection.');
         }
+        $handle = fopen('php://temp', 'w+');
+        if ($handle === false) {
+            throw new RuntimeException('Unable to allocate manifest.');
+        }
+        try {
+            $header = ['artifact_id', 'original_filename', 'mime_type', 'size_bytes', 'checksum', 'review_status', 'archive_path'];
+            if (fputcsv($handle, $header, escape: '') === false) {
+                throw new RuntimeException('Unable to write manifest header.');
+            }
+            foreach ($export->items as $item) {
+                $artifact = $item->artifact;
+                if ($artifact->project_id !== $export->project_id) {
+                    throw new RuntimeException('Invalid artifact selection.');
+                }
+                $row = [$artifact->id, $artifact->original_filename, $artifact->mime_type, $artifact->size_bytes,
+                    $artifact->checksum, $artifact->review_status, $this->entryName($item)];
+                if (fputcsv($handle, $row, escape: '') === false) {
+                    throw new RuntimeException('Unable to write manifest entry.');
+                }
+            }
+            $manifest = rewind($handle) ? stream_get_contents($handle) : false;
+            if ($manifest === false || $manifest === '') {
+                throw new RuntimeException('Unable to read manifest.');
+            }
 
-        fputcsv($handle, [
-            'artifact_id',
-            'original_filename',
-            'mime_type',
-            'size_bytes',
-            'checksum',
-            'review_status',
-            'archive_path',
-        ]);
-
-        $export->items->each(function (ExportItem $item) use ($handle): void {
-            $artifact = $item->artifact;
-
-            fputcsv($handle, [
-                $artifact->id,
-                $artifact->original_filename,
-                $artifact->mime_type,
-                $artifact->size_bytes,
-                $artifact->checksum,
-                $artifact->review_status,
-                'artifacts/'.$artifact->id.'-'.$this->archiveSafeFilename($artifact->original_filename),
-            ]);
-        });
-
-        rewind($handle);
-        $manifest = stream_get_contents($handle);
-        fclose($handle);
-
-        return $manifest === false ? '' : $manifest;
+            return $manifest;
+        } finally {
+            fclose($handle);
+        }
     }
 
-    /**
-     * Remove path separators from filenames before writing to the archive.
-     */
-    private function archiveSafeFilename(string $filename): string
+    private function entryName(ExportItem $item): string
     {
-        return basename(str_replace('\\', '/', $filename));
+        return 'artifacts/'.$item->artifact_id.'-'.basename(str_replace('\\', '/', $item->original_filename));
     }
 }

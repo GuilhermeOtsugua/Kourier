@@ -21,6 +21,10 @@ filesystem storage, policies, and audit logging. It avoids direct browser-to-S3
 uploads, Redis/Horizon, and multi-service cloud orchestration until the product
 shape requires them.
 
+[Run the local demo](#local-setup) · [Trace a failed export](#failure-and-recovery) · [Reproduce the memory comparison](#export-memory)
+
+![Seeded project showing approved artifacts, preview metadata, a failed export with a retry action and a completed ZIP](docs/readme/workspace.png)
+
 ## Current status
 
 | Capability | Status |
@@ -55,7 +59,7 @@ A typical team member flow:
 3. Upload private artifact files into the project.
 4. Let the preview job collect lightweight metadata.
 5. Add labels and review status to artifacts.
-6. Select artifacts for an export request.
+6. Select artifacts across pages. **Select approved on this page** replaces the current page’s selection, keeping other pages intact. Approval is a review label, not an access rule: a manual selection can include pending or rejected files.
 7. Let the export job build a ZIP package and `manifest.csv`.
 8. Download the artifact or export through a short-lived signed route.
 
@@ -120,7 +124,8 @@ A typical team member flow:
 | `app/Http/Requests/*` | Authorization and validation for mutating dataset actions. |
 | `app/Policies/*` | Team-scoped access rules for artifacts, projects, and exports. |
 | `app/Jobs/ProcessArtifactPreview.php` | Lightweight preview metadata extraction. |
-| `app/Jobs/BuildDatasetExport.php` | ZIP archive and CSV manifest generation. |
+| `app/Jobs/BuildDatasetExport.php` | Verified snapshots, ZIP creation and conditional publication. |
+| `app/Livewire/ProjectWorkspace.php` | Paginated files and exports, selection state and active-job polling. |
 | `config/kourier.php` | Dataset storage disk and path configuration. |
 | `tests/Feature/Datasets/*` | End-to-end behavior coverage for the dataset workflow. |
 
@@ -227,11 +232,48 @@ php artisan queue:work --tries=3
 
 ### `BuildDatasetExport`
 
-- Marks an export request as processing.
-- Writes `manifest.csv` with selected artifact metadata.
-- Builds a ZIP with `manifest.csv` plus selected artifact files under `artifacts/`.
-- Stores the ZIP and manifest privately.
-- Marks the export `completed` or `failed`.
+A completed export means both files were written and their stored sizes matched. A queue acknowledgement alone is not proof of success.
+
+1. Validate the selection against the project, artifact count and total source bytes. The defaults are 100 files and 256 MiB (`DATASET_EXPORT_MAX_ITEMS` and `DATASET_EXPORT_MAX_BYTES`), with a separate 50 MiB upload limit per file.
+2. Stream each source into a temporary snapshot. Check the byte count and, when recorded, the SHA-256 checksum. Build the ZIP from those same snapshots, not a second read of potentially changed files.
+3. Add `manifest.csv` and the selected files under `artifacts/`. Finalize the archive, then publish the CSV and ZIP to an attempt-specific private directory. Check both write results, including non-throwing `false` returns.
+4. Only a row still in `processing` can become `completed`. A duplicate delivery cannot replace a completed package. Failed writes and losing attempts trigger cleanup of their own directory.
+
+### Failure and recovery
+
+Run `php artisan test --compact tests/Feature/Datasets/ExportIntegrityTest.php`. The tests use Laravel’s database queue on SQLite, a worker running in the test process, and local test disks. They inject storage failures without requiring cloud credentials.
+
+| Scenario | What to inspect |
+| --- | --- |
+| Storage rejects the first write | The worker releases the job. No completion timestamp or download is available. |
+| Storage recovers | The next attempt completes. A signed download returns the stored ZIP bytes and records `export.downloaded`. |
+| All three attempts fail | After delays of 1 and 5 seconds (advanced by the test clock), the row is `failed` with no published paths. |
+| ZIP write fails after CSV success | The attempt’s partial output is removed. A later successful build contains the source bytes and the matching CSV. |
+| A source changes without changing length | A checksum mismatch prevents publication. |
+
+For a manual walkthrough, open **Practice retry** in the seeded workspace. This is a simulated failed request, not an actual outage. With the worker running, choose **Retry export**. The server checks the team and project, claims only a failed row, and audits the retry. The workspace refreshes every five seconds while visible jobs are queued or processing. Download the completed ZIP and inspect its manifest.
+
+For diagnosis, correlate `export.attempt_failed`, `export.completed` and `export.failed` by `export_id` and `project_id`. Attempt logs include duration, attempt number, source bytes and artifact count. Preview logs use `artifact_id`. The UI does not display raw storage exceptions.
+
+### Export memory
+
+Three fresh PHP processes per version, each packaging three seeded 8 MiB pseudorandom files on local test storage (Windows, PHP 8.5.12). The metric is median **additional PHP heap** during `handle()`, measured after fixture creation. It excludes native libzip allocations, the OS file cache and other worker overhead.
+
+| Implementation | Median peak growth |
+| --- | ---: |
+| Buffered reads and ZIP upload (`6ad9591`) | 41,974,808 bytes |
+| Disk snapshots and streaming upload (`81c86bf`) | 92,616 bytes |
+| Streaming with attempt logging and workspace changes (`234e203`) | 764,288 bytes |
+
+Run the [same fixture](tests/Feature/Datasets/ExportMemoryTest.php) in a fresh process for each sample. For the buffered comparison, use the fixture from `81c86bf` with the job from `6ad9591` in a disposable checkout. Without the flag, normal tests use small fixtures.
+
+```bash
+KOURIER_BENCH=1 php vendor/bin/pest --compact tests/Feature/Datasets/ExportMemoryTest.php
+```
+
+The trade-off is temporary disk space for both the source snapshots and the ZIP per active job. Provision for concurrent builds. This is not a throughput or total process memory benchmark.
+
+**Operational limits:** Storage and the database do not share a transaction. A killed process can leave temporary or unreferenced files, and a crash between committing a request and dispatching it can leave a queued row. Production deployments should reconcile these states. The job verifies source checksums and destination sizes, not a full read-back hash of remote objects.
 
 ## Authorization and audit trail
 
@@ -249,6 +291,7 @@ Audit events are recorded for:
 - `artifact.downloaded`
 - `artifact.labeled`
 - `export.requested`
+- `export.retried`
 - `export.downloaded`
 
 Each audit event can include user, team, project, audited model, event name,
@@ -268,11 +311,11 @@ Install and initialize:
 
 ```bash
 composer install
-npm install
+npm ci
 cp .env.example .env
 php artisan key:generate
+php -r "file_exists('database/database.sqlite') || touch('database/database.sqlite');"
 php artisan migrate
-php artisan db:seed --class=DemoDatasetSeeder
 npm run build
 ```
 
@@ -288,17 +331,17 @@ With Herd, the project can be opened at:
 http://kourier.test
 ```
 
-The demo seed creates a verified local workspace with private files, labels,
-audit events, and a completed ZIP export:
+**Optional demo:** On a disposable local database, set `KOURIER_DEMO=true` with `APP_ENV=local` in `.env`, clear cached configuration and run the seeder below. The demo is disabled by default. Enabling it displays the sample credentials on the landing page. Seeding creates or updates the sample account, including its password, and populates four artifacts, a completed package and a simulated failed export. Never use these credentials on a public deployment.
 
 ```text
 Email:    otsugua@example.com
 Password: pass
 ```
 
-To refresh only the demo data, run:
+To create or refresh the demo data, run:
 
 ```bash
+php artisan config:clear
 php artisan db:seed --class=DemoDatasetSeeder
 ```
 
@@ -352,12 +395,12 @@ Run the frontend production build separately:
 npm run build
 ```
 
-Current local verification:
+The [Quality workflow](.github/workflows/quality.yml) runs Composer validation, the frontend build and the backend checks on pushes and pull requests. Local verification on PHP 8.5.12:
 
 ```text
 Pint:   passed
 PHPStan: passed
-Pest:   84 tests / 261 assertions passed
+Pest:   101 tests / 373 assertions passed
 Vite:   production build passed
 ```
 
@@ -412,5 +455,4 @@ By contributing to this repository, you agree that your contributions are licens
 
 ## Repository status
 
-This repository was built with a vertical TDD workflow: one failing behavior test,
-minimal implementation, green verification, then a focused commit for each slice.
+The original MVP used vertical TDD slices. The reliability work includes regression tests for silent write failures, checksum mismatches, queue recovery, redelivery, team isolation and retry authorization. The tests do not certify a production deployment.

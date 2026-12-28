@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <img alt="Laravel 13" src="https://img.shields.io/badge/Laravel-13-ff2d20?logo=laravel&logoColor=white">
-  <img alt="Livewire 4" src="https://img.shields.io/badge/Livewire-4-fb70a9?logo=livewire&logoColor=white">
-  <img alt="Private storage" src="https://img.shields.io/badge/storage-private-356b5a">
-  <img alt="License AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-blue">
+  <img alt="Laravel 13" src="docs/readme/badge-laravel.svg">
+  <img alt="Livewire 4" src="docs/readme/badge-livewire.svg">
+  <img alt="Private storage" src="docs/readme/badge-storage.svg">
+  <img alt="License AGPL-3.0-only" src="docs/readme/badge-license.svg">
 </p>
 
 # Koúrier

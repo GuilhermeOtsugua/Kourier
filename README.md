@@ -67,7 +67,8 @@ A typical team member flow:
 
 | Area | Default | Notes |
 |---|---|---|
-| PHP | `^8.3`, developed on PHP `8.5` | Herd was used locally. |
+| PHP | `8.5` | Tested in CI and locally with Herd. |
+| Node.js | `24` | Used in CI for the Vite build. |
 | Framework | Laravel `13.x` | Livewire starter kit with teams. |
 | UI | Livewire `4.x`, Flux UI, Tailwind `4.x` | Server-driven dashboard/forms. |
 | Database | SQLite locally/tests | Configurable through Laravel database drivers. |
@@ -299,13 +300,13 @@ metadata, IP address, user agent, and timestamp.
 
 ## Local setup
 
-Requirements:
+Use the versions tested by the [Quality workflow](.github/workflows/quality.yml):
 
-- PHP 8.3+
+- PHP 8.5 with `mbstring`, `pdo_sqlite`, `zip` and `fileinfo`
 - Composer
-- Node/npm
-- SQLite extension
-- Zip extension
+- Node.js 24 with npm
+
+Although `composer.json` allows PHP `^8.3`, `composer.lock` pins `symfony/clock` to `8.1.0`, which requires PHP `>=8.4.1`. PHP 8.3 cannot install the locked dependencies.
 
 Install and initialize:
 
